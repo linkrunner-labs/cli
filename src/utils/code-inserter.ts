@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import inquirer from "inquirer";
-import { readFileSync, writeFileSync, copyFileSync, existsSync } from "fs";
-import { join } from "path";
+import { readFileSync, writeFileSync, copyFileSync, realpathSync, statSync } from "fs";
+import { isAbsolute, relative, resolve, sep } from "path";
 import { info, pass, error as logError } from "./output.js";
 import type { InsertionPoint } from "../llm/types.js";
 
@@ -11,6 +11,28 @@ function createBackup(filePath: string): string {
   const backupPath = filePath + ".bak";
   copyFileSync(filePath, backupPath);
   return backupPath;
+}
+
+function resolveProjectFile(rootPath: string, file: string): string | undefined {
+  if (!file || isAbsolute(file)) return undefined;
+
+  try {
+    const root = realpathSync(rootPath);
+    const target = realpathSync(resolve(root, file));
+    const withinProject = relative(root, target);
+    if (
+      !withinProject ||
+      withinProject === ".." ||
+      withinProject.startsWith(`..${sep}`) ||
+      isAbsolute(withinProject) ||
+      !statSync(target).isFile()
+    ) {
+      return undefined;
+    }
+    return target;
+  } catch {
+    return undefined;
+  }
 }
 
 export function showDiffPreview(
@@ -75,10 +97,10 @@ export async function promptAndInsertCode(
   insertionPoint: InsertionPoint,
   snippetLabel: string
 ): Promise<boolean> {
-  const filePath = join(rootPath, insertionPoint.file);
+  const filePath = resolveProjectFile(rootPath, insertionPoint.file);
 
-  if (!existsSync(filePath)) {
-    logError(`File not found: ${insertionPoint.file}`);
+  if (!filePath) {
+    logError("The suggested file must exist inside the project.");
     return false;
   }
 
@@ -104,10 +126,14 @@ export async function promptAndInsertCode(
     return false;
   }
 
-  const backupPath = createBackup(filePath);
-  info(`Backup: ${backupPath}`);
-
   try {
+    if (resolveProjectFile(rootPath, insertionPoint.file) !== filePath) {
+      logError("The suggested file changed while waiting for confirmation.");
+      return false;
+    }
+
+    const backupPath = createBackup(filePath);
+    info(`Backup: ${backupPath}`);
     insertCodeAtLine(filePath, insertionPoint.line, insertionPoint.code);
     pass(`${snippetLabel} inserted into ${insertionPoint.file}`);
     return true;
